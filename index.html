@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Southport: Bay Street + Marina + Dungeon (v10)</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #0b0f14; color: #e6edf3; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans; }
+  #app { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; height: 100%; padding: 16px; gap: 12px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 1.1rem; margin: 0; color: #a5d6ff; letter-spacing: 0.3px; }
+  #stats { font-size: 0.86rem; color: #c9d1d9; }
+  #output { flex: 1; overflow: auto; background: #0a0f13; border: 1px solid #243140; border-radius: 8px; padding: 12px; line-height: 1.46; }
+  .line { margin: 0 0 8px 0; white-space: pre-wrap; }
+  .sys { color: #7ee787; }
+  .warn { color: #ffb86b; }
+  .err { color: #ff6b6b; }
+  .em { color: #79c0ff; }
+  .dim { color: #9aa4af; }
+  footer { font-size: 0.85rem; color: #8b949e; }
+  a { color: #a5d6ff; }
+  #inputRow { display: flex; gap: 8px; }
+  #cmd { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #243140; background:#0a0f13; color:#e6edf3; }
+  #btn { padding: 10px 14px; border-radius: 8px; border: 1px solid #243140; background:#142130; color:#e6edf3; cursor: pointer; }
+  /* HELP overlay */
+  #help { position: fixed; inset: 0; background: rgba(2,8,14,.82); backdrop-filter: blur(4px); display: none; z-index: 10; }
+  #help .panel { max-width: 900px; margin: 4vh auto; background: #0b1220; border: 1px solid #2b3a4b; border-radius: 10px; padding: 14px 16px; }
+  #help h2 { margin: 0 0 8px 0; font-size: 1rem; color: #a5d6ff; }
+  #help .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  #help section { background:#0a0f13; border:1px solid #243140; border-radius:8px; padding:10px; }
+  #help .close { text-align: right; margin-top: 8px; }
+  #help button { padding:8px 12px; border-radius:8px; border:1px solid #243140; background:#142130; color:#e6edf3; cursor:pointer; }
+  code { background:#0b1220; padding:1px 4px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Southport: Bay Street + Marina + Dungeon (v10)</h1>
+    <div id="stats"></div>
+  </header>
+  <div id="output" aria-live="polite"></div>
+  <div id="inputRow">
+    <input id="cmd" type="text" placeholder="Try: help · talk clare · talk eric · talk luna · x trophy case · use key on pantry · go to dock d" autocomplete="off" />
+    <button id="btn">Enter</button>
+  </div>
+  <footer>
+    New: HELP overlay (type <b>HELP</b> or <b>?</b>) · NPCs: Luna (upstairs), Clare (kiosk), Eric (front yard)
+  </footer>
+</div>
+
+<!-- HELP overlay -->
+<div id="help">
+  <div class="panel">
+    <h2>Southport — Help</h2>
+    <div id="helproom" class="dim" style="margin-bottom:8px;"></div>
+    <div class="grid">
+      <section>
+        <b>Core</b>
+        <div>L / LOOK, X &lt;thing&gt;, INVENTORY/INV</div>
+        <div>TAKE/GET &lt;thing&gt; · <code>take all</code></div>
+        <div>USE &lt;item&gt; or <code>use X on Y</code></div>
+        <div>WEAR/EQUIP sword, TALK &lt;NPC&gt;, GIVE &lt;item&gt; TO &lt;NPC&gt;</div>
+        <div>PUT &lt;item&gt; IN TROPHY CASE</div>
+      </section>
+      <section>
+        <b>Movement</b>
+        <div>N, S, E, W, U, D, NE, SW</div>
+        <div><code>go to &lt;place&gt;</code> (auto pathfinding)</div>
+        <div>AGAIN / G repeats last command</div>
+      </section>
+      <section>
+        <b>Combat</b>
+        <div>ATTACK, FLEE, USE items (first-aid, guitar pick)</div>
+      </section>
+      <section>
+        <b>Meta</b>
+        <div>MAP, SAVE, LOAD</div>
+        <div>VERBOSE ON/OFF, FLAVOR ON/OFF</div>
+        <div>AI ON/OFF, HINTS ON/OFF, DIFFICULTY AUTO|NORMAL|HARD</div>
+      </section>
+      <section id="syn">
+        <b>Synonyms</b>
+        <div>look at / examine / inspect / study / check out / view / glance at / look over</div>
+        <div>pick up / grab / collect / retrieve / snag; grab everything</div>
+        <div>speak to / chat with / say to / ask / question</div>
+        <div>place / set / deposit / store</div>
+      </section>
+      <section id="context">
+        <b>Context Tips</b>
+        <div id="ctx"></div>
+      </section>
+    </div>
+    <div class="close"><button id="closeHelp">Close</button></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const out = document.getElementById('output');
+  const cmd = document.getElementById('cmd');
+  const btn = document.getElementById('btn');
+  const statsBox = document.getElementById('stats');
+  const helpWrap = document.getElementById('help');
+  const closeHelpBtn = document.getElementById('closeHelp');
+  const ctxBox = document.getElementById('ctx');
+  const helpRoom = document.getElementById('helproom');
+
+  const state = {
+    you: { hp: 22, maxHp: 22, atk: 4, def: 1, luck: 1, name: "You" },
+    inventory: [],
+    flags: { },
+    here: "frontDoor",
+    mode: "explore",
+    foe: null,
+    turn: 0,
+    verbose: false,
+    flavor: true,
+    smartInput: true,
+    swordEquipped: false,
+    glovesEquipped: false,
+    ai: { director: true, hints: true, difficulty: "AUTO", deaths: 0, stall: {} },
+    lastCmd: "",
+    history: [],
+    flavorTick: 0
+  };
+
+  const randi = (a,b) => Math.floor(Math.random()*(b-a+1))+a;
+  const clamp = (n,min,max)=>Math.max(min,Math.min(max,n));
+  const U = s => (s||"").toUpperCase();
+
+  function print(msg, cls="line") { const div=document.createElement('div'); div.className=cls; div.textContent=msg; out.appendChild(div); out.scrollTop=out.scrollHeight; }
+  function setStats() {
+    const foe = state.foe ? ` | Foe: ${state.foe.name} ${state.foe.hp}/${state.foe.maxHp}` : "";
+    statsBox.textContent = `HP ${state.you.hp}/${state.you.maxHp} | ATK ${state.you.atk} DEF ${state.you.def} LUCK ${state.you.luck} | Gear ${state.swordEquipped? "Sword": "—"} ${state.glovesEquipped? "+ Gloves":""} | VERBOSE ${state.verbose?"ON":"OFF"} | FLAVOR ${state.flavor?"ON":"OFF"} | SMARTINPUT ${state.smartInput?"ON":"OFF"} | AI ${state.ai.director?"ON":"OFF"} | HINTS ${state.ai.hints?"ON":"OFF"} | DIFFICULTY ${state.ai.difficulty}${foe}`;
+  }
+
+  // HELP overlay controls
+  function openHelp(){ refreshHelpContext(); helpWrap.style.display='block'; }
+  function closeHelp(){ helpWrap.style.display='none'; }
+  closeHelpBtn.addEventListener('click', closeHelp);
+
+  function refreshHelpContext(){
+    const r=rooms[state.here];
+    helpRoom.textContent = `You are at: ${r.name}`;
+    const exits = Object.keys(r.exits||{}).join(", ");
+    let lines = [];
+    if (exits) lines.push(`Exits: ${exits}`);
+    const itemsHere = getRoomItems();
+    if (itemsHere.length) lines.push(`Items here: ${itemsHere.map(i=>items[i]?.name||i).join(", ")} (try 'take all')`);
+    // locks
+    if (state.here==="kitchen" && rooms.kitchen.locked?.N) lines.push("The pantry is locked — try 'use pantry key'.");
+    if (state.here==="shedDoor" && rooms.shedDoor.locked?.E) lines.push("Shed is locked — try 'use marina access card'.");
+    if (state.here==="riddleDoor" && rooms.riddleDoor.locked?.E) lines.push("Answer the riddle: 'I have a mouth but never eat…' (try ANSWER RIVER)");
+    if (state.here==="brokenBridge" && !state.flags.ropeBridge) lines.push("Bridge is out — 'use rope' to secure a handline.");
+    // NPCs present
+    if (state.here==="ellasBoat") lines.push("NPC: Ella (try TALK ELLA; she loves muffins).");
+    if (state.here==="kiosk") lines.push("NPC: Clare (try TALK CLARE; she tends to hand out food).");
+    if (state.here==="frontYard") lines.push("NPC: Eric Gibbel (try TALK ERIC; he’s handy).");
+    if (state.here==="lunaRoom") lines.push("NPC: Luna (try TALK LUNA).");
+    // post-victory tips
+    if (state.flags.victory && !state.flags.tookCompass) lines.push("Post-victory treasure hunt: doubloon, sextant, ruby, sea glass, compass for the trophy case.");
+    ctxBox.textContent = lines.join("\n");
+  }
+
+  // Flavor pools (subset; reuse from previous versions to keep length manageable)
+  const FLAVOR_MAP = {
+    frontDoor: { fog: ["Old pine boards sigh softly, steeped in salt air."], clear: ["Sunlight lays warm squares on the floorboards."] },
+    hallway: { fog: ["Family photos seem to drink the gray light."], clear: ["Polished frames throw back little suns."] },
+    office: { fog: ["Paper smells like rain; the trophy glass blooms with a soft mist."], clear: ["The desk gleams; the river glitters between the oaks."] },
+    livingDining: { fog: ["The bay out back is a sheet of pewter."], clear: ["Sun tags wavelets into bright commas."] },
+    kitchen: { fog: ["Coffee and salt mingle in the cool air."], clear: ["Warm bread smells cling to the room."] },
+    basement: { fog: ["Cold concrete sweats a mineral tang."], clear: ["The air loses a little of its edge."] },
+    frontYard: { fog: ["Live oaks hold the fog like lace on branches."], clear: ["A golf cart rattles past; someone waves."] },
+    marinaMain: { fog: ["Halyards ping irregular code on masts."], clear: ["Engines cough awake; laughter travels over the water."] },
+    dockD: { fog: ["The dock flexes gently, lines answer with a hush."], clear: ["The tide slaps playfully against the hulls."] },
+    ellasBoat: { fog: ["Cedar and damp canvas hold the cabin’s warmth."], clear: ["Sun finds every bit of brass and makes it brag."] },
+  };
+  function addFlavor(){ const lines=(FLAVOR_MAP[state.here]||{}); const fog=!state.flags.victory; const arr=(fog?lines.fog:lines.clear)||[]; if (!arr.length || !state.flavor) return; print(arr[state.turn%arr.length],"dim"); }
+
+  // World
+  const rooms = {
+    // House
+    frontDoor: { name: "Front Door (Inside)", desc: "You stand at the front door of the Bay Street house. A long hallway stretches north. South leads out to the front yard and Bay Street.", exits: { N: "hallway", S: "frontYard" }, items: ["umbrella"] },
+    hallway: { name: "Hallway", desc: "Framed photos line the walls—flashes of family, flights, and the Old Yacht Basin at dusk. Doors lead east (office) and west (bathroom). The hallway continues north toward the living room and dining room.", exits: { S: "frontDoor", N: "livingDining", E: "office", W: "bathroom" }, items: [] },
+    office: { name: "Office (Right of Hallway)", desc: () => state.flags.victory ? "A tidy office overlooks a bright Bay Street. The trophy case gleams softly. A closet door stands to the north." : "A tidy office overlooks a muted Bay Street. A glass-front trophy case gleams against the wall. A closet door stands to the north.", exits: { W: "hallway", N: "officeCloset" }, items: ["flashlight", "pantryKey", "trophyCase"] },
+    officeCloset: { name: "Office Closet", desc: "A narrow closet with coats, a box of charts, and something wrapped in oiled cloth on the top shelf.", exits: { S: "office" }, items: ()=> state.flags.tookSword ? [] : ["sword"] },
+    bathroom: { name: "Bathroom (Left of Hallway)", desc: "Bright tiles, a neatly folded towel, and a mirror that fogs just from your breath. A cabinet creaks softly.", exits: { E: "hallway" }, items: ["firstAid"] },
+    livingDining: { name: "Living & Dining Room", desc: () => state.flags.victory ? "The space feels lighter; the bay beyond sparkles. To the east is the kitchen. To the west is the master bedroom." : "The hallway opens into a cozy living room and a simple dining area with bay windows. To the east is the kitchen. To the west is the master bedroom. The back windows frame a bay of pewter light.", exits: { S: "hallway", E: "kitchen", W: "master" }, items: ["bellClapper"] },
+    kitchen: { name: "Kitchen", desc: "A warm, practical kitchen. A pantry door to the north looks a bit stubborn. Stairs lead down to the basement. The living room is west.", exits: { W: "livingDining", N: "pantry", D: "basementStairs" }, items: ["apple"], locked: { N: true } },
+    pantry: { name: "Pantry (Stairs Up)", desc: "Shelves of spices and canned goods. A narrow staircase climbs up toward Luna's room. The kitchen is south.", exits: { S: "kitchen", U: "lunaRoom" }, items: ["rope"] },
+    lunaRoom: { name: "Luna's Room (Upstairs)", desc: "Posters, a well-loved guitar, and a sketch of the Lighthouse Ruins taped above the bed. The stairs go back down to the pantry.", exits: { D: "pantry" }, items: ["guitarPick"] },
+    master: { name: "Master Bedroom (Left of Living Room)", desc: "A quiet sanctuary with a handmade quilt. The back windows look over the bay where boats etch faint lines across the water.", exits: { E: "livingDining" }, items: ["bayCoin"] },
+    basementStairs: { name: "Basement Stairs", desc: "The steps creak as they descend into cool air. You feel watched. The kitchen is up.", exits: { U: "kitchen", D: "basement" }, items: [] },
+    basement: { name: "Basement", desc: "Dim concrete, stacked bins, and a patch of darker dark in the corner that seems to breathe. A heavy hatch leads further down.", exits: { U: "basementStairs", D: "subcellar" }, items: ["oldBell"] },
+
+    // Town & Marina
+    frontYard: { name: "Front Yard (Bay Street)", desc: () => state.flags.victory ? "Live oaks throw crisp shade; golf carts murmur by. West is the porch and front door. East, the road curves toward Morningstar Marina." : "Live oaks whisper over Bay Street. West is the porch and front door. East, the road curves toward Morningstar Marina. Northwest lies Franklin Square; southwest the Old Yacht Basin. West is Waterfront Park.", exits: { W: "waterfrontPark", E: "marinaParking", NW: "franklinSquare", SW: "oldYachtBasin", U: "frontDoor" }, items: [] },
+    waterfrontPark: { name: "Waterfront Park", desc: () => state.flags.victory ? "Kids arc from the swings; boats peel off their moorings into the blue. Pelicans patrol like bored sheriffs." : "Fog softens the boardwalk edges. River traffic murmurs unseen. Swings creak gently.", exits: { E: "frontYard" }, items: [] },
+    franklinSquare: { name: "Franklin Square Park", desc: () => state.flags.victory ? "Sun pools under the oaks. A retired mariner swaps tales, hat tipped back." : "Live oaks lace the sky above a quiet square. Benches line the path; a bronze statue gazes east.", exits: { SE: "frontYard" }, items: ["silverDoubloon"] },
+    oldYachtBasin: { name: "Old Yacht Basin Promenade", desc: () => state.flags.victory ? "Tourists drift by with paper boats of fries; water rings bright around the pilings." : "Pilings creak and lines ping. Gulls circle the fish tables and storytellers hold court on benches.", exits: { NE: "frontYard" }, items: [] },
+    marinaParking: { name: "Morningstar Marina – Parking Lot", desc: () => state.flags.victory ? "Engines cough awake; sunlight glances off windshields. Ahead, the main walk stretches over water." : "A gull laughs from a lamppost. Ahead, the marina office and main walk stretch over the water. The air tastes of fuel and salt.", exits: { W: "frontYard", E: "marinaMain", S: "kiosk" }, items: [] },
+    kiosk: { name: "Marina Snack Kiosk", desc: "A small kiosk serves coffee and baked goods to early sailors. The attendant—Clare—beams at you like you haven't eaten in days. North returns to the parking lot.", exits: { N: "marinaParking" }, items: ()=> hasItem("blueberryMuffin") ? [] : ["blueberryMuffin"] },
+    marinaMain: { name: "Marina Main Walk", desc: () => state.flags.victory ? "Floating docks sway in sparkling light. Dock B angles south; Dock D juts north-east. The office window shows a friendly wave." : "Floating docks spread like fingers. Dock B angles south; Dock D juts north-east. The office window glows with a desk lamp.", exits: { W: "marinaParking", S: "dockB", NE: "dockD" }, items: [] },
+    dockB: { name: "Dock B", desc: () => state.flags.victory ? "A fish table laughs with gulls. The shed’s card reader blinks a lazy green." : "Water murmurs underfoot. A small storage shed sits here with a magnetic card lock.", exits: { N: "marinaMain", E: "shedDoor" }, items: [] },
+    shedDoor: { name: "Marina Storage Shed (Door)", desc: () => state.flags.shedOpened ? "The shed door is open. Inside, shelves sag with tools and supplies." : "A compact metal door with a card reader. It buzzes faintly.", exits: { W: "dockB", E: "shed" }, locked: { E: true }, items: [] },
+    shed: { name: "Marina Storage Shed (Inside)", desc: "The air smells of oil and salt. Hooks hold coiled lines; a shelf bears an oil can, a small shovel, and spare fuses.", exits: { W: "shedDoor" }, items: ()=> { const arr=[]; if (!state.flags.tookOil) arr.push("oilCan"); if (!state.flags.tookShovel) arr.push("shovel"); return arr; } },
+    dockD: { name: "Dock D", desc: () => state.flags.victory ? "The fog’s gone; flags stir lazily up the fairway. Ella’s boat rides light." : "The fog thins and thickens in slow breaths. At the far end, a sleek sailboat rides its lines—Ella’s pride.", exits: { SW: "marinaMain", E: "ellasBoat" }, items: [] },
+    ellasBoat: { name: "Ella's Sailboat (D Dock)", desc: () => state.flags.victory ? "Ella lounges in the cockpit, sun on her face. \"Hey—you did it. The fog finally gave up.\" The cabin smells of cedar and sea." : "Lines are tidy, deck gleams. Ella sits in the cockpit, watching the fog. The cabin is cozy; a small kettle ticks as it cools.", exits: { W: "dockD" }, items: [] },
+
+    // Dungeon
+    subcellar: { name: "Subcellar", desc: () => state.flags.flashOn ? "Masonry gives way to older stone. Moist air beads on the walls. A crawlspace slopes east into darkness." : "It is utterly dark. You might need a light to proceed.", exits: { U: "basement", E: "crawlspace" }, items: ["oldMapFragment"] },
+    crawlspace: { name: "Crawlspace", desc: () => state.flags.flashOn ? "You belly along old planks until the space opens to a low tunnel. South is a niche; east continues deeper." : "Pitch black. The boards creak ominously.", exits: { W: "subcellar", S: "niche", E: "lowTunnel" }, items: [] },
+    niche: { name: "Niche", desc: "A small alcove cut into stone. Something glints faintly among pebbles.", exits: { N: "crawlspace" }, items: ()=> state.flags.tookSextant ? [] : ["oldSextant"] },
+    lowTunnel: { name: "Low Tunnel", desc: "The tunnel bows lower, then stands you up in a chamber full of dripping echoes. A riddle door blocks the way east.", exits: { W: "crawlspace", E: "riddleDoor" }, items: [] },
+    riddleDoor: { name: "Riddle Door", desc: "A stone lintel bears an inscription: 'I have a mouth but never eat. I run and run yet never move my feet.'", exits: { W: "lowTunnel", E: "riverCavern" }, locked: { E: true }, items: [] },
+    riverCavern: { name: "River Cavern", desc: "An underground river gnaws a pool. A broken footbridge hints eastward. The roar suggests the Cape Fear is just above.", exits: { W: "riddleDoor", E: "brokenBridge" }, items: [] },
+    brokenBridge: { name: "Broken Bridge", desc: () => state.flags.ropeBridge ? "Your rope forms a taut handline across the gap. Spray cools your face." : "Half a bridge remains. Anchor points stare at you like empty eyes across the gap.", exits: { W: "riverCavern", E: "underRiverCauseway" }, items: [] },
+    underRiverCauseway: { name: "Under-River Causeway", desc: "A hewn path slopes under the channel. The air tastes metallic. North-east the passage climbs toward faint daylight.", exits: { W: "brokenBridge", NE: "birdIslandGrotto" }, items: ["ruby"] },
+    birdIslandGrotto: { name: "Bird Island Grotto", desc: "A sea-carved grotto opens behind dune roots. You can hear gulls clearly now. East leads out to the shore. (The sandy crawl looks unstable.)", exits: { E: "birdIslandShore" }, items: [] },
+    birdIslandShore: { name: "Bird Island (Shore)", desc: () => { const base = state.flags.victory ? "Bright beach, gentle surf. A skiff from the marina idles in the far channel. " : "Fog drifts low over tide lines. "; return base + "An old dinghy lies half-buried in dune grass. The tunnel behind has caved in; no going back underground."; }, exits: { }, items: ()=> { const arr=[]; if (!state.flags.foundDinghy) arr.push("dinghy"); if (state.flags.compassSurfaced && !state.flags.tookCompass) arr.push("bronzeCompass"); return arr; } }
+  };
+
+  // Items (added workGloves; seaGlass gift via Luna)
+  const items = {
+    trophyCase: { name: "trophy case", desc: "A glass-front trophy case for displaying treasures.", portable: false },
+    umbrella: { name: "umbrella", desc: "A sturdy umbrella. Could be used to poke things at a distance.", portable: true, use() { print("You twirl the umbrella. Classy."); } },
+    flashlight: { name: "flashlight", desc: () => state.flags.flashOn ? "A reliable flashlight (ON)." : "A reliable flashlight (OFF).", portable: true, use() { state.flags.flashOn = !state.flags.flashOn; print(`You switch the flashlight ${state.flags.flashOn? "ON" : "OFF"}.`, "sys"); } },
+    pantryKey: { name: "pantry key", desc: "A small brass key labeled 'PANTRY'.", portable: true, use() { if (state.here === "kitchen") { const r = rooms.kitchen; if (r.locked && r.locked.N) { r.locked.N = false; print("You unlock the pantry. The door opens with a grateful click.", "sys"); } else { print("The pantry is already unlocked."); } } else { print("You fiddle with the key. Feels right for something nearby."); } } },
+    firstAid: { name: "first-aid kit", desc: "A compact first-aid kit.", portable: true, use() { const heal = randi(6,10); state.you.hp = clamp(state.you.hp + heal, 0, state.you.maxHp); print(`You patch yourself up and recover ${heal} HP.`, "sys"); removeFromInventory("firstAid"); setStats(); } },
+    apple: { name: "apple", desc: "Crisp and sweet.", portable: true, use() { const heal = randi(2,4); state.you.hp = clamp(state.you.hp + heal, 0, state.you.maxHp); print(`You eat the apple and recover ${heal} HP. Crunch!`, "sys"); removeFromInventory("apple"); setStats(); } },
+    rope: { name: "rope", desc: "Sturdy line for tying and crossing gaps.", portable: true, use(){ if (state.here === "brokenBridge" && !state.flags.ropeBridge) { state.flags.ropeBridge = true; print("You throw and secure the rope between anchor points, forming a safe handline.", "sys"); } else { print("You coil the rope, ready to use when needed."); } } },
+    guitarPick: { name: "guitar pick", desc: "A purple pick that hums faintly warm.", portable: true, use(){ if (state.foe && state.foe.traits && state.foe.traits.includes("calmedByMusic")) { print("You strum a bright, hopeful rhythm in your mind. The shade flickers, softened by melody.", "sys"); state.foe.weakened = true; } else { print("You flick the pick. It sings a tiny note of courage."); } } },
+    bayCoin: { name: "bay coin", desc: "A coin smoothed by the bay's tides. It feels lucky.", portable: true, use(){ state.you.luck = Math.min(3, state.you.luck + 1); print("You pocket the bay coin. You feel just a touch luckier.", "sys"); } },
+    bellClapper: { name: "bell clapper", desc: "An iron clapper, cold and heavy. It belongs to an old bell.", portable: true, use() { if (state.here === "basement" && hasItem("oldBell")) { if (!state.flags.bellOiled) return print("The bell's bolts are seized with corrosion. You'll need oil before fitting the clapper.", "err"); print("You fit the clapper to the old bell. It seats perfectly.", "sys"); state.flags.bellReady = true; } else { print("You heft the clapper. Somewhere, a bell waits."); } } },
+    oldBell: { name: "old bell", desc: "A weathered bell with a missing clapper. It smells faintly of salt.", portable: true, use() { if (state.here === "basement" && hasItem("bellClapper")) { if (!state.flags.bellOiled) return print("The mounting bolts are frozen with rust. Oil might help.", "err"); print("You fit the clapper into the bell. It feels significant.", "sys"); state.flags.bellReady = true; } else if (state.flags.bellReady) { print("The bell is ready. Maybe try RING BELL."); } else { print("The bell is heavy but portable. The clapper is missing."); } } },
+    blueberryMuffin: { name: "blueberry muffin", desc: "Wrapped and still warm. Perfect marina fuel.", portable: true, use(){ print("Smells amazing, but maybe someone would appreciate this more than you..."); } },
+    marinaCard: { name: "marina access card", desc: "A white plastic card with a Morningstar logo. It should open the marina storage shed.", portable: true, use(){ if (state.here === "shedDoor") { if (rooms.shedDoor.locked?.E) { rooms.shedDoor.locked.E = false; state.flags.shedOpened = true; print("You tap the card. The reader beeps and the shed door unlocks.", "sys"); } else { print("The shed is already unlocked."); } } else { print("You flip the card between your fingers. Works on the shed by Dock B."); } } },
+    oilCan: { name: "oil can", desc: "A small can of penetrating oil.", portable: true, use(){ if (state.here === "basement") { state.flags.bellOiled = true; print("You oil the bell's seized bolts. The metal drinks the oil with a grateful creak.", "sys"); } else { print("You give the can a test spray. Smells like victory."); } } },
+    shovel: { name: "small shovel", desc: "A compact, sand-scarred shovel. Perfect for dunes.", portable: true, use(){ if (state.here === "birdIslandShore") { if (!state.flags.victory) return print("The tide and fog make digging useless right now."); if (!state.flags.compassSurfaced) { state.flags.compassSurfaced = true; print("You dig into the dune and pry up a driftwood box. Inside, a small bronze compass lies wrapped in line.", "em"); } else { print("The dune gives up only sand and a few shell chips."); } } else { print("You press the shovel into the ground; it waits for the right beach."); } } },
+    sword: { name: "historically accurate reproduction sword", desc: "A well-balanced reproduction cutlass—solid, sharp, and satisfyingly heavy.", portable: true, use(){ if (!state.swordEquipped) { state.swordEquipped = true; state.you.atk += 3; print("You belt on the reproduction sword. It feels perfectly balanced. (ATK +3)", "sys"); setStats(); } else { print("You adjust the sword at your side. Ready."); } } },
+    silverDoubloon: { name: "silver doubloon", desc: "A silver coin stamped with a weathered crest.", portable: true },
+    oldSextant: { name: "old sextant", desc: "Brass, tarnished but true—still points the way by starlight.", portable: true },
+    ruby: { name: "river ruby", desc: "A polished red stone, eye-bright in the gloom.", portable: true },
+    seaGlass: { name: "sea glass", desc: "A piece of green sea glass, rounded by time.", portable: true },
+    oldMapFragment: { name: "map fragment", desc: "A scrap of oilskin map—tunnels sketched under the river.", portable: true },
+    dinghy: { name: "old dinghy", desc: "A weathered rowboat half-buried in dune grass. It might still float.", portable: false, use(){ if (state.here !== "birdIslandShore") return print("You need a tide and a shoreline for this."); print("You shove the dinghy into the surf and row across the channel…", "em"); state.here = "dockD"; print("→ Dock D", "sys"); doLook(); } },
+    bronzeCompass: { name: "bronze compass", desc: "An old sailor’s compass—its needle steady even when you turn it.", portable: true },
+    workGloves: { name: "work gloves", desc: () => state.glovesEquipped ? "A scuffed pair of leather gloves (WORN)." : "A scuffed pair of leather gloves.", portable: true, use(){ if (!state.glovesEquipped){ state.glovesEquipped=true; state.you.def += 1; print("You pull on the work gloves. (DEF +1)", "sys"); setStats(); } else { print("You flex your fingers—already wearing them."); } } }
+  };
+
+  // Monsters (same as earlier minimal)
+  const bestiary = {
+    "Basement Shade": () => ({ name: "Basement Shade", hp:16, maxHp:16, atk:5, def:1, traits:["shadowy","calmedByMusic"], onDefeat(){ state.flags.basementCleared = true; print("The shade exhales a last thread of fog and fades. The basement brightens.", "sys"); } }),
+    "Stone Crab": () => ({ name: "Stone Crab", hp:14, maxHp:14, atk:6, def:2, traits:[] , onDefeat(){ state.flags.slainCrab = true; print("The crab collapses with a clack. The cavern echoes again.", "sys"); } }),
+    "River Serpentling": () => ({ name: "River Serpentling", hp:18, maxHp:18, atk:7, def:1, traits:["shadowy"], onDefeat(){ state.flags.slainSerpent = true; print("The serpentling uncoils and dissolves into misty spray.", "sys"); } })
+  };
+  function spawnFoe(name){ const maker=bestiary[name]; if (!maker) return; state.foe = maker(); state.mode="combat"; print(`A ${state.foe.name} emerges!`, "warn"); setStats(); }
+
+  // Parser & verbs
+  const verbs = {
+    HELP: (arg)=> { const a=U(arg||""); if (!a || a==="TOGGLE") { if (helpWrap.style.display==='block') closeHelp(); else openHelp(); } else if (a==="ON") openHelp(); else if (a==="OFF") closeHelp(); },
+    "?": ()=> { if (helpWrap.style.display==='block') closeHelp(); else openHelp(); },
+    LOOK: () => doLook(),
+    L: () => doLook(),
+    AGAIN: () => repeatLast(),
+    G: () => repeatLast(),
+    HISTORY: () => showHistory(),
+    EXAMINE: (arg)=> examine(arg),
+    INSPECT: (arg)=> examine(arg),
+    INVENTORY: ()=>{ if (!state.inventory.length) return print("Your inventory is empty."); print("You carry: " + state.inventory.map(i=>items[i]?.name||i).join(", ")); },
+    INV: ()=> verbs.INVENTORY(),
+    TAKE: (arg)=> { if (U(arg) === "ALL") return takeAll(); return take(arg); },
+    GET: (arg)=> { if (U(arg) === "ALL") return takeAll(); return take(arg); },
+    DROP: (arg)=> drop(arg),
+    USE: (arg)=> useItem(arg),
+    WEAR: (arg)=> wear(arg),
+    EQUIP: (arg)=> wear(arg),
+    TALK: (arg)=> talkTo(arg),
+    GIVE: (arg)=> giveTo(arg),
+    PUT: (arg)=> putIn(arg),
+    GO: (arg)=> move(arg),
+    GOTO: (arg)=> goTo(arg),
+    N: ()=> move("N"), S: ()=> move("S"), E: ()=> move("E"), W: ()=> move("W"),
+    U: ()=> move("U"), D: ()=> move("D"), NE: ()=> move("NE"), SW: ()=> move("SW"),
+    ATTACK: ()=> attack(), FLEE: ()=> flee(),
+    RING: (arg)=> ring(arg), ANSWER: (arg)=> answer(arg),
+    SAVE: ()=> save(), LOAD: ()=> load(), MAP: ()=> showMap(),
+    VERBOSE: (arg)=> setVerbose(arg), V: (arg)=> setVerbose(arg),
+    FLAVOR: (arg)=> setFlavor(arg),
+    AI: (arg)=> setAI(arg), HINTS: (arg)=> setHints(arg), DIFFICULTY: (arg)=> setDifficulty(arg),
+    SMARTINPUT: (arg)=> setSmartInput(arg)
+  };
+
+  function setVerbose(arg){ const a=U(arg||""); if (a==="ON") state.verbose=true; else if (a==="OFF") state.verbose=false; else state.verbose=!state.verbose; print(`Maximum verbosity is now ${state.verbose ? "ON" : "OFF"}.`, "sys"); setStats(); }
+  function setFlavor(arg){ const a=U(arg||""); if (a==="ON") state.flavor=true; else if (a==="OFF") state.flavor=false; else state.flavor=!state.flavor; print(`Extra flavor is now ${state.flavor ? "ON" : "OFF"}.`, "sys"); setStats(); }
+  function setAI(arg){ const a=U(arg||""); if (a==="ON") state.ai.director=true; else if (a==="OFF") state.ai.director=false; else state.ai.director=!state.ai.director; print(`AI Director is now ${state.ai.director ? "ON" : "OFF"}.`, "sys"); setStats(); }
+  function setHints(arg){ const a=U(arg||""); if (a==="ON") state.ai.hints=true; else if (a==="OFF") state.ai.hints=false; else state.ai.hints=!state.ai.hints; print(`Smart Hints are now ${state.ai.hints ? "ON" : "OFF"}.`, "sys"); setStats(); }
+  function setDifficulty(arg){ const a=U(arg||""); if (["AUTO","NORMAL","HARD"].includes(a)) { state.ai.difficulty=a; print(`Difficulty set to ${a}.`, "sys"); } else { print("Choose DIFFICULTY AUTO, NORMAL, or HARD.", "err"); } setStats(); }
+  function setSmartInput(arg){ const a=U(arg||""); if (a==="ON") state.smartInput=true; else if (a==="OFF") state.smartInput=false; else state.smartInput=!state.smartInput; print(`Smart Input is now ${state.smartInput ? "ON" : "OFF"}.`, "sys"); setStats(); }
+
+  function wear(arg){
+    const q = (arg||"").toLowerCase();
+    if (q.includes("sword") || q.includes("cutlass")) {
+      if (!hasItem("sword") && !state.swordEquipped) return print("You don't have a sword to wear.","err");
+      return useItem("sword");
+    }
+    if (q.includes("glove")) return useItem("work gloves");
+    print("You can't really wear that.");
+  }
+
+  function doLook(){
+    const r = rooms[state.here];
+    const desc = typeof r.desc === "function" ? r.desc() : r.desc;
+    print(`[${r.name}] ${desc}`);
+    const itemsHere = getRoomItems().map(i=>items[i]?.name||i).filter(Boolean);
+    if (itemsHere.length) print("You see: " + itemsHere.join(", "));
+    const exits = Object.keys(r.exits||{}).map(k=>k);
+    if (exits.length) print("Exits: " + exits.join(", "));
+    // NPC callouts
+    if (state.here==="ellasBoat") print('Ella is here. Try TALK ELLA or GIVE MUFFIN TO ELLA.', "dim");
+    if (state.here==="kiosk") print('Clare leans out the window. Try TALK CLARE.', "dim");
+    if (state.here==="frontYard") print('Eric adjusts his tool belt. Try TALK ERIC.', "dim");
+    if (state.here==="lunaRoom") print('Luna hums to herself. Try TALK LUNA.', "dim");
+    addFlavor();
+    refreshHelpContext();
+  }
+
+  function normalize(s){ return U((s||"").trim()); }
+
+  function parse(text){
+    const t = text.trim();
+    if (!t) return;
+
+    // 'x thing' examine alias
+    if (/^x\s+.+/i.test(t)) { const what=t.replace(/^x\s+/i,""); print("> "+t); print("⟪interpreted: EXAMINE " + what + "⟫","dim"); verbs.EXAMINE(what); postTurn(); return; }
+
+    let [v, ...rest] = t.split(" ");
+    let arg = rest.join(" ");
+    const verb = normalize(v);
+
+    // Save history
+    if (verb !== "AGAIN" && verb !== "G" && verb !== "HISTORY") {
+      state.lastCmd = t;
+      state.history.push(t);
+      if (state.history.length > 15) state.history.shift();
+    }
+
+    // Movement short
+    if (["N","S","E","W","U","D","NE","SW","?"].includes(verb) && !arg) { verbs[verb] ? verbs[verb]() : null; postTurn(); return; }
+
+    let fn = verbs[verb];
+    if (!fn) {
+      if (state.smartInput) {
+        const interp = interpret(t);
+        if (interp) {
+          if (interp.message) { print(interp.message, interp.cls || "dim"); postTurn(); return; }
+          if (interp.chain) { print(`⟪interpreted: ${interp.chain.map(s=>s.verb + (s.arg?(" "+s.arg):"")).join(" ; ")}⟫`, "dim"); for (const step of interp.chain) { if (verbs[step.verb]) verbs[step.verb](step.arg||""); } postTurn(); return; }
+          if (interp.verb) { print(`⟪interpreted: ${interp.verb}${interp.arg?(" "+interp.arg):""}⟫`, "dim"); verbs[interp.verb](interp.arg||""); postTurn(); return; }
+        }
+      }
+      print("I don't understand that.","err"); postTurn(); return;
+    }
+    print("> " + t);
+    fn(arg);
+    postTurn();
+  }
+
+  // Interpreter with synonyms & USE-ON & help toggles
+  function interpret(raw){
+    const s = raw.trim().toLowerCase();
+
+    if (s==="?" || s==="help" || s==="open help" || s==="show help") return {verb:"HELP"};
+    if (/^help\s+(on|off)$/i.test(raw)) return {verb:"HELP", arg: raw.split(/\s+/)[1]};
+
+    // look / examine
+    if (/^(look|look around)$/.test(s)) return {verb:"LOOK"};
+    let mLook = s.match(/^(look at|examine|inspect|study|check out|view|glance at|look over)\s+(.+)/);
+    if (mLook) return {verb:"EXAMINE", arg:mLook[2]};
+
+    // take all
+    if (/^(take everything|grab everything|pick up all|pickup all|collect all|grab all)$/.test(s)) return {verb:"TAKE", arg:"ALL"};
+
+    // take / drop
+    let mTake = s.match(/^(pick up|pickup|grab|collect|retrieve|snag|take)\s+(.+)/);
+    if (mTake) return {verb:"TAKE", arg:mTake[2]};
+    let mDrop = s.match(/^(drop|leave|discard|set down)\s+(.+)/);
+    if (mDrop) return {verb:"DROP", arg:mDrop[2]};
+
+    // give
+    let mGive = s.match(/^(give|offer|hand|pass|present)\s+(.+?)\s+to\s+(.+)/);
+    if (mGive) return {verb:"GIVE", arg: `${mGive[2]} to ${mGive[3]}`};
+
+    // put
+    let mPut = s.match(/^(put|place|set|deposit|store)\s+(.+?)\s+(in|into|inside)\s+(.+)/);
+    if (mPut) { if (/(trophy|case)/.test(mPut[4])) return {verb:"PUT", arg: `${mPut[2]} in trophy case`}; return {verb:"PUT", arg: `${mPut[2]} in ${mPut[4]}`}; }
+
+    // talk
+    let mTalk = s.match(/^(talk|speak to|chat with|say to|converse with|ask|question)\s+(.+)/);
+    if (mTalk) return {verb:"TALK", arg:mTalk[2]};
+
+    // wear/equip
+    if (/^(wear|equip|don|put on)\s+(the\s+)?(sword|cutlass)\b/.test(s)) return {verb:"WEAR", arg:"sword"};
+    if (/^(wear|equip|put on)\s+(gloves|work gloves)\b/.test(s)) return {verb:"WEAR", arg:"work gloves"};
+
+    // use on
+    let mUseOn = s.match(/^use\s+(.+?)\s+(on|with|to|for)\s+(.+)$/);
+    if (mUseOn) {
+      const thing = mUseOn[1]; const target = mUseOn[3];
+      if (/clapper/.test(thing) && /bell/.test(target)) return {verb:"USE", arg:"bell clapper"};
+      if (/(oil|can)/.test(thing) && /bell|bolts|hardware/.test(target)) return {verb:"USE", arg:"oil can"};
+      if (/rope/.test(thing) && /bridge|gap|anchor/.test(target)) return {verb:"USE", arg:"rope"};
+      if (/(key)/.test(thing) && /pantry/.test(target)) return {verb:"GOTO", arg:"kitchen"};
+      if (/(card)/.test(thing) && /(shed|storage)/.test(target)) return {verb:"GOTO", arg:"shed"};
+      if (/(flashlight|light|torch)/.test(thing)) return {verb:"USE", arg:"flashlight"};
+      if (/(sword|cutlass)/.test(thing)) return {verb:"WEAR", arg:"sword"};
+      if (/glove/.test(thing)) return {verb:"WEAR", arg:"work gloves"};
+      return {verb:"USE", arg: thing};
+    }
+
+    // device toggles
+    if (/(turn|switch)\s+on\s+(flashlight|light|torch)/.test(s)) { return {verb:"USE", arg:"flashlight"}; }
+    if (/(turn|switch)\s+off\s+(flashlight|light|torch)/.test(s)) { return {verb:"USE", arg:"flashlight"}; }
+    if (/^(light)\s+(flashlight|torch)\b/.test(s)) return {verb:"USE", arg:"flashlight"};
+
+    // doors/locks
+    if (/(open|unlock)\s+pantry\b/.test(s)) { if (state.here === "kitchen") { if (rooms.kitchen.locked?.N) { if (hasItem("pantryKey")) return {verb:"USE", arg:"pantry key"}; return {message:"You need a key—the office note hinted at it.","cls":"err"}; } else return {verb:"N"}; } return {verb:"GOTO", arg:"kitchen"}; }
+    if (/(open|unlock)\s+(shed|storage shed)/.test(s)) { if (state.here === "shedDoor" || state.here === "dockB") { if (rooms.shedDoor.locked?.E) { if (hasItem("marinaCard")) return {verb:"USE", arg:"marina access card"}; return {message:"Card reader blinks. Ella might have a card.","cls":"err"}; } else return {verb:"E"}; } return {verb:"GOTO", arg:"shed"}; }
+
+    if (/ring\s+(the\s+)?bell/.test(s)) return {verb:"RING", arg:"BELL"};
+
+    if (/(cross|go across|walk across)\s+(the\s+)?(bridge|gap)/.test(s)) { if (state.here === "brokenBridge") { if (!state.flags.ropeBridge && hasItem("rope")) return {chain:[{verb:"USE", arg:"rope"},{verb:"E"}]}; return {verb:"E"}; } return {verb:"GOTO", arg:"broken bridge"}; }
+
+    if (/(dig|shovel|excavate|search)\s+(dune|sand|beach)/.test(s) || s === "dig") { if (state.here === "birdIslandShore") { if (!hasItem("shovel")) return {message:"A shovel would help with that.","cls":"err"}; return {verb:"USE", arg:"shovel"}; } return {verb:"GOTO", arg:"bird island"}; }
+
+    if (/((row|use|take)\s+(dinghy|boat|rowboat|skiff).*(back|dock|marina))|^(row|use)\s+(dinghy|boat|rowboat|skiff)$/.test(s)) return {verb:"USE", arg:"dinghy"};
+
+    const goToMatch = s.match(/^(go to|goto|head to|walk to|run to|make for|get to|travel to|proceed to)\s+(.+)/);
+    if (goToMatch) return {verb:"GOTO", arg: goToMatch[2].trim()};
+
+    if (/^(go|walk|head|move|travel|proceed)\s+(north|south|east|west|up|down|northeast|southwest|back|upstairs|downstairs)\b/.test(s)) {
+      if (/north\b/.test(s)) return {verb:"N"};
+      if (/south\b/.test(s)) return {verb:"S"};
+      if (/east\b/.test(s)) return {verb:"E"};
+      if (/west\b/.test(s)) return {verb:"W"};
+      if (/(up|upstairs)\b/.test(s)) return {verb:"U"};
+      if (/(down|downstairs)\b/.test(s)) return {verb:"D"};
+      if (/northeast\b/.test(s)) return {verb:"NE"};
+      if (/southwest\b/.test(s)) return {verb:"SW"};
+    }
+
+    if (s==="inventory" || s==="bag" || s==="stuff") return {verb:"INVENTORY"};
+    if (s.includes("maximum verbosity") || s==="be verbose") return {verb:"VERBOSE", arg:"ON"};
+
+    return null;
+  }
+
+  // Pathfinding helpers (same as earlier build)
+  const DIRS = ["N","S","E","W","U","D","NE","SW"];
+  function allowedEdge(fromKey, dir){
+    const r = rooms[fromKey]; if (!r || !r.exits || !r.exits[dir]) return null;
+    if (fromKey==="kitchen" && dir==="N" && rooms.kitchen.locked?.N) return null;
+    if (fromKey==="shedDoor" && dir==="E" && rooms.shedDoor.locked?.E) return null;
+    if (fromKey==="riddleDoor" && dir==="E" && rooms.riddleDoor.locked?.E) return null;
+    if ((fromKey==="subcellar"||fromKey==="crawlspace"||fromKey==="lowTunnel") && !state.flags.flashOn) return null;
+    if (fromKey==="brokenBridge" && dir==="E" && !state.flags.ropeBridge) return null;
+    return r.exits[dir];
+  }
+  function findRoomKeyByFuzzy(target){
+    const t = target.toLowerCase(); if (rooms[t]) return t;
+    let best=null; for (const k of Object.keys(rooms)){ const nm=(rooms[k].name||"").toLowerCase(); if (nm.includes(t) || k.toLowerCase().includes(t)) { best=k; break; } }
+    const aliases = { "house":"frontDoor","home":"frontDoor","yard":"frontYard","front door":"frontDoor","office closet":"officeCloset","closet":"officeCloset","pantry stairs":"pantry","marina":"marinaMain","dock d":"dockD","d dock":"dockD","ella's boat":"ellasBoat","ellas boat":"ellasBoat","shed":"shedDoor","storage shed":"shedDoor","bird island":"birdIslandShore","bird island shore":"birdIslandShore","bridge":"brokenBridge","broken bridge":"brokenBridge","riddle":"riddleDoor" };
+    if (!best && aliases[t]) return aliases[t];
+    return best;
+  }
+  function bfsPath(startKey, targetKey){
+    const q = [[startKey, []]]; const seen=new Set([startKey]);
+    while (q.length){ const [node, path]=q.shift(); if (node===targetKey) return path;
+      for (const d of DIRS){ const nxt=allowedEdge(node,d); if (!nxt || seen.has(nxt)) continue; seen.add(nxt); q.push([nxt, path.concat([[d,nxt]])]); } }
+    return null;
+  }
+  function goTo(arg){
+    const targetKey = findRoomKeyByFuzzy(arg||""); if (!targetKey) { print("I’m not sure where that is.","err"); return; }
+    if (targetKey === state.here) { print("You’re already there.","dim"); return; }
+    const route = bfsPath(state.here, targetKey); if (!route) { print("No clear path from here right now.","err"); return; }
+    const dirs = route.map(([d])=>d); print(`⟪path: ${dirs.join(", ")}⟫`,"dim");
+    for (const [d] of route){ const ok=canMoveFromHere(d); if (!ok.ok){ print("(path blocked mid-route)","err"); return; } move(d); if (state.mode==="combat"){ print("(path paused: combat!)","warn"); return; } }
+  }
+  function canMoveFromHere(dir){
+    const r=rooms[state.here]; if (!r.exits || !r.exits[dir]) return {ok:false,msg:"You can't go that way."};
+    if (state.here==="kitchen" && dir==="N" && rooms.kitchen.locked?.N) return {ok:false,msg:"The pantry is locked."};
+    if (state.here==="shedDoor" && dir==="E" && rooms.shedDoor.locked?.E) return {ok:false,msg:"The shed door is locked by a card reader."};
+    if (state.here==="riddleDoor" && dir==="E" && rooms.riddleDoor.locked?.E) return {ok:false,msg:"The riddle door remains closed."};
+    if ((state.here==="subcellar"||state.here==="crawlspace"||state.here==="lowTunnel") && !state.flags.flashOn) return {ok:false,msg:"It's too dark to proceed without light."};
+    if (state.here==="brokenBridge" && dir==="E" && !state.flags.ropeBridge) return {ok:false,msg:"The gap is too dangerous to cross without securing a rope handline."};
+    return {ok:true};
+  }
+  function move(dir){
+    if (state.mode === "combat") { print("You can't move while in combat. Try ATTACK or FLEE.", "err"); return; }
+    const check = canMoveFromHere(dir);
+    if (!check.ok) { print(check.msg || "You can't go that way.", "err"); return; }
+    const r = rooms[state.here];
+    const dest = r.exits[dir];
+    state.here = dest;
+    state.turn++;
+    print("→ " + rooms[state.here].name, "sys");
+    doLook();
+  }
+
+
+  // Core actions
+  function getRoomItems(){ const r=rooms[state.here]; return (typeof r.items==="function" ? r.items() : (r.items||[])).slice(); }
+  function setRoomItemsFor(roomKey,list){ const r=rooms[roomKey]; if (!r) return; if (typeof r.items==="function") return; r.items=list; }
+  function setRoomItems(list){ setRoomItemsFor(state.here,list); }
+
+  function take(arg){ if (!arg) return print("Take what?","err"); const id=findItemIdHere(arg); if (!id) return print("You don't see that here.","err"); if (items[id] && items[id].portable===false) return print("You can't take that."); const here=getRoomItems().filter(x=>x!==id); setRoomItems(here); if (id==="oilCan") state.flags.tookOil=true; if (id==="blueberryMuffin") state.flags.tookMuffin=true; if (id==="sword") state.flags.tookSword=true; if (id==="oldSextant") state.flags.tookSextant=true; if (id==="dinghy") state.flags.foundDinghy=true; if (id==="shovel") state.flags.tookShovel=true; if (id==="bronzeCompass") state.flags.tookCompass=true; state.inventory.push(id); print(`You take the ${items[id]?.name||id}.`,"sys"); refreshHelpContext(); }
+  function takeAll(){ const roomItems=getRoomItems(); if (!roomItems.length) return print("There's nothing to take."); let tookAny=false; for (const id of roomItems){ if (items[id] && items[id].portable===false) continue; try { take(items[id]?.name || id); tookAny=true; } catch(e){} } if (!tookAny) print("Nothing here is portable."); }
+  function drop(arg){ if (!arg) return print("Drop what?","err"); const id=findItemIdInv(arg); if (!id) return print("You don't have that.","err"); removeFromInventory(id); const r=rooms[state.here]; if (!r.items || typeof r.items==="function") { print("You set it down, then think better of it and pocket it again.", "dim"); state.inventory.push(id); return; } r.items.push(id); print(`You drop the ${items[id]?.name||id}.`,"sys"); }
+  function examine(arg){ if (!arg) { doLook(); return; } let id=findItemIdInv(arg) || findItemIdHere(arg); if (id) { print(typeof items[id].desc==="function" ? items[id].desc() : items[id].desc || "It looks ordinary."); return; } if (state.here==="ellasBoat" && arg.toLowerCase().includes("boat")) return print("Sloop-rigged, clean decks, and a careful hand on maintenance. Ella’s pride and joy."); if (state.here==="office" && arg.toLowerCase().includes("trophy")) return print("Slots labeled: Doubloon, Sextant, Ruby, Sea Glass, Compass. (PUT <item> IN TROPHY CASE)", "em"); print("You don't notice anything special."); }
+  function useItem(arg){ if (!arg) return print("Use what?","err"); const id=findItemIdInv(arg); if (!id) return print("You don't have that.","err"); const it=items[id]; if (!it || typeof it.use!=="function") return print("You can't use that right now."); it.use(arg); setStats(); refreshHelpContext(); }
+  function putIn(arg){ const m=arg.match(/(.+)\s+in\s+trophy\s+case/i); if (!m) return print('Put what in where? (e.g., PUT DOUBLOON IN TROPHY CASE)', "err"); const itemQ=m[1].trim(); const id=findItemIdInv(itemQ); if (!id) return print("You don't have that.","err"); if (state.here!=="office") return print("You need to be in the office to use the trophy case.","err"); removeFromInventory(id); state.flags["placed_"+id]=true; print(`You place the ${items[id]?.name||id} into the trophy case. It looks right at home.`, "sys"); if (id==="bronzeCompass" && !state.flags.captainBlessing){ state.flags.captainBlessing=true; state.you.atk += 2; state.you.def += 2; print("A faint, briny hush falls over the room—as if a hand steadied your shoulder. (ATK +2, DEF +2)", "em"); setStats(); } if (state.flags.placed_silverDoubloon && state.flags.placed_oldSextant && state.flags.placed_ruby && state.flags.placed_seaGlass && !state.flags.trophyReward){ state.flags.trophyReward=true; state.you.maxHp += 3; state.you.hp = state.you.maxHp; print("The case hums softly. You feel heartened. Max HP +3.", "em"); setStats(); } }
+  function talkTo(arg){
+    const who=(arg||"").trim().toLowerCase();
+    // Ella
+    if (state.here==="ellasBoat" && (!who || who.includes("ella"))) {
+      if (!state.flags.victory) {
+        if (!state.flags.gaveMuffin) { print('Ella: "Fog like this? Never seen it hold so stubborn. If you pass a kiosk, I wouldn\'t say no to a blueberry muffin."', "em"); }
+        else { if (!state.flags.gotCard) { print('Ella: "Oh! Thanks again for the muffin. Here—take my marina access card. The shed by Dock B might have an oil can."', "em"); } else { print('Ella: "Card should open the shed on Dock B. If the bell hardware\'s stuck, oil it first."', "em"); } }
+      } else {
+        if (!state.flags.keepsakeQuest){ state.flags.keepsakeQuest=true; print('Ella: "Heard a radio call—someone lost an old sailor’s compass in the mess. If you spot it, it belongs in your case."', "em"); }
+        else { print('Ella: "If you find that compass, I want to see it shine in your case."', "em"); }
+      }
+      return;
+    }
+    // Clare at Kiosk
+    if (state.here==="kiosk" && (!who || who.includes("clare"))) {
+      if (!state.flags.victory) {
+        if (!hasItem("blueberryMuffin")) { state.inventory.push("blueberryMuffin"); print('Clare: "You look peckish. Here—muffin, on the house." (You receive a blueberry muffin.)', "em"); }
+        else { print('Clare: "Take another for the road? Come back if you need one."', "em"); }
+      } else {
+        if (!state.flags.extraMuffin) { state.flags.extraMuffin=true; state.inventory.push("blueberryMuffin"); print('Clare: "Sun\'s out—time to overfeed friends. Another muffin for luck."', "em"); }
+        else { print('Clare: "Tell Ella I said hi."', "em"); }
+      }
+      return;
+    }
+    // Eric at Front Yard
+    if (state.here==="frontYard" && (!who || who.includes("eric") || who.includes("gibbel"))) {
+      if (!state.flags.gotGloves) { state.flags.gotGloves=true; state.inventory.push("workGloves"); print('Eric: "Basements bite. Here—gloves." (You receive work gloves. USE or WEAR them for +1 DEF.)', "em"); }
+      else if (!state.flags.victory) { print('Eric: "If it\'s rusted, oil it. If it\'s stuck, leverage. If it\'s spooky—make some music."', "em"); }
+      else { print('Eric: "Looks brighter around here. Good work."', "em"); }
+      return;
+    }
+    // Luna in Luna's Room
+    if (state.here==="lunaRoom" && (!who || who.includes("luna"))) {
+      if (!state.flags.victory) {
+        print('Luna (12): "If the dark is grumpy, play something sunny. The walls like happy songs."', "em");
+      } else {
+        if (!state.flags.gaveSeaGlass) { state.flags.gaveSeaGlass=true; state.inventory.push("seaGlass"); print('Luna: "For your case." She presses a bit of green sea glass into your hand. (You receive sea glass.)', "em"); }
+        else { print('Luna: "Did you put it in the case yet? It wants to be with the others."', "em"); }
+      }
+      return;
+    }
+    // Old mariner (kept implicit at Franklin Square via GIVE)
+    print("No one here seems chatty.");
+  }
+  function giveTo(arg){
+    const parts=arg.split(/\s+to\s+/i); if (parts.length!==2) return print('Give what to whom? (e.g., GIVE MUFFIN TO ELLA)', "err");
+    const itemQ=parts[0].trim(); const whoQ=parts[1].trim().toLowerCase(); const id=findItemIdInv(itemQ); if (!id) return print("You don't have that.","err");
+    if (state.here==="ellasBoat" && (whoQ.includes("ella"))) {
+      if (id==="blueberryMuffin") { removeFromInventory("blueberryMuffin"); state.flags.gaveMuffin=true; if (!hasItem("marinaCard")) state.inventory.push("marinaCard"), state.flags.gotCard=true; print('Ella: "You angel." She passes you a plastic card. "This opens the marina shed on Dock B."', "sys"); return; }
+      print("Ella smiles politely, but that doesn't look useful to her right now."); return;
+    }
+    if (state.here==="franklinSquare" && (whoQ.includes("sailor") || whoQ.includes("mariner"))) {
+      if (!state.flags.victory) return print("The mariner squints at the fog. \"Later.\"");
+      if (id==="silverDoubloon" && !state.flags.sailorClue) { removeFromInventory("silverDoubloon"); state.flags.sailorClue=true; print('Mariner palms the coin and nods east: "When the bell clears a path, look to the outermost dune. Dig where driftwood makes a crooked X."', "em"); return; } 
+      else { return print("He waves it off. \"Not the price I asked.\""); }
+    }
+    if (state.here==="kiosk" && whoQ.includes("clare")) { print('Clare: "Sweet of you, but you keep that."', "em"); return; }
+    if (state.here==="frontYard" && (whoQ.includes("eric") || whoQ.includes("gibbel"))) { print('Eric: "I\'m all set—save it for the bell."', "em"); return; }
+    if (state.here==="lunaRoom" && whoQ.includes("luna")) { print('Luna: "Nooo, you keep it."', "em"); return; }
+    print("They don't seem interested.");
+  }
+
+  function answer(word){ const g=(word||"").trim().toLowerCase(); if (!g) return print("Answer what?","err"); if (state.here!=="riddleDoor") return print("No riddle demands an answer here."); if (g==="river") { rooms.riddleDoor.locked.E=false; print("The door sighs and slides aside.", "sys"); } else { print("Nothing happens."); } }
+  function attack(){ if (!state.foe) return print("There's nothing to attack."); const crit = Math.random() < (2 + state.you.luck)/20; const base=randi(1,state.you.atk) + (crit ? state.you.atk : 0); const dmg=Math.max(0, base - state.foe.def - (state.foe.weakened?1:0)); state.foe.hp = clamp(state.foe.hp - dmg, 0, state.foe.maxHp); print(`You ${crit ? "CRITICALLY " : ""}strike the ${state.foe.name} for ${dmg} damage.`,"sys"); postAttackCheck(); if (state.foe) enemyTurn(); }
+  function postAttackCheck(){ if (!state.foe) return; if (state.foe.hp<=0){ print(`You defeated the ${state.foe.name}!`, "sys"); if (typeof state.foe.onDefeat==="function") state.foe.onDefeat(); state.foe=null; state.mode="explore"; setStats(); if (!state.flags.firstWin){ state.flags.firstWin=true; state.you.maxHp += 4; state.you.hp = state.you.maxHp; print("Victory steels your resolve. Max HP +4 and fully healed.", "em"); setStats(); } } }
+  function enemyTurn(){ if (!state.foe) return; const hit=Math.random()<0.85; if (!hit) { print(`The ${state.foe.name} misses.`); return; } const base=randi(1,state.foe.atk); const dmg=Math.max(0, base - state.you.def); state.you.hp = clamp(state.you.hp - dmg, 0, state.you.maxHp); print(`The ${state.foe.name} hits you for ${dmg} damage.`,"warn"); setStats(); if (state.you.hp<=0){ print("You fall. The house grows quiet, and the fog presses its ear to the glass.", "err"); print("Type LOAD to try again from your last save.", "em"); state.mode="defeated"; if (state.ai.director) state.ai.deaths=(state.ai.deaths||0)+1; } }
+  function flee(){ if (!state.foe) return print("There's nothing to flee from."); if (Math.random()<0.55){ print("You scramble away!", "sys"); state.foe=null; state.mode="explore"; setStats(); const back=rooms[state.here].exits?.U || rooms[state.here].exits?.S || rooms[state.here].exits?.W; if (back) { state.here=back; doLook(); } } else { print("You try to flee but stumble!", "err"); enemyTurn(); } }
+  function ring(arg){ if (!arg) return print("Ring what?","err"); if (arg.toLowerCase().includes("bell")) { if (state.here!=="basement") return print("You need to be where the bell resonates most."); if (!hasItem("oldBell") || !hasItem("bellClapper") || !state.flags.bellReady) { return print("The bell isn't ready. You need the bell and clapper together (and oil on the bolts).", "err"); } print("You ring the restored bell. A clear tone knifes through the fog, and the whole town exhales.", "em"); state.flags.victory=true; print("✨ The bay brightens. Ella will be thrilled. (You can keep exploring.)", "em"); refreshHelpContext(); return; } print("That doesn't ring a bell.", "err"); }
+
+  function save(){ const data=JSON.stringify(state); localStorage.setItem("southport_bay_street_plus_marina_v10", data); print("Game saved.", "sys"); }
+  function load(){ const data=localStorage.getItem("southport_bay_street_plus_marina_v10"); if (!data) return print("No save found.","err"); try { const obj=JSON.parse(data); Object.assign(state, obj); print("Game loaded.","sys"); setStats(); doLook(); } catch(e){ print("Save data corrupted.","err"); } }
+
+  function showMap(){ const m = `
+         (Up) [Luna's Room]
+                │
+             [Pantry]
+                │
+ [Master]──W──[Living/Dining]──E──[Kitchen]──D──[Basement Stairs]──D──[Basement]──D──[Subcellar]──E──[Crawlspace]──E──[Low Tunnel]──E──[Riddle Door]──E──[River Cavern]──E──[Broken Bridge]──E──[Under-River Causeway]──NE──[Bird Island Grotto]──E──[Bird Island Shore]
+                │
+             [Hallway]
+          ┌─────┴─────┐
+      [Bathroom]   [Office]──N──[Office Closet]
+                │
+         [Front Door (Inside)]
+                │
+         [Front Yard / Bay St]──E──[Marina Parking]──E──[Marina Main]──/──[Dock B]──E──[Shed Door]──E(lock)──[Shed]
+                │                                  \\──[Dock D]──E──[Ella's Sailboat]
+                ├──W──[Waterfront Park]
+                ├──NW──[Franklin Square]
+                └──SW──[Old Yacht Basin]
+    `.replace(/^\n+|\n+$/g,''); print(m, "em"); }
+
+  // Helpers
+  function hasItem(id){ return state.inventory.includes(id); }
+  function removeFromInventory(id){ const i=state.inventory.indexOf(id); if (i>=0) state.inventory.splice(i,1); }
+  function findItemIdHere(query){ const roomItems=getRoomItems(); const q=(query||"").toLowerCase(); return roomItems.find(id => (items[id]?.name||id).toLowerCase().includes(q)) || null; }
+  function findItemIdInv(query){ const q=(query||"").toLowerCase(); return state.inventory.find(id => (items[id]?.name||id).toLowerCase().includes(q)) || null; }
+
+  function showHistory(){ if (!state.history.length) return print("No history yet."); const h = state.history.map((c,i)=> `${i+1}. ${c}`).join("\n"); print(h, "dim"); }
+  function repeatLast(){ if (!state.lastCmd) return print("Nothing to repeat."); parse(state.lastCmd); }
+
+  function start(){ print("Welcome to Southport v10 — HELP overlay + new NPCs (Luna, Clare, Eric). Type HELP (or ?) any time.", "sys"); setStats(); doLook(); }
+  function submit(){ const text=cmd.value; cmd.value=""; if (!text) return; parse(text); }
+  btn.addEventListener('click', submit);
+  cmd.addEventListener('keydown', (e)=>{ if (e.key === "Enter") submit(); });
+  window.addEventListener('load', ()=> { cmd.focus(); start(); });
+})();
+</script>
+</body>
+</html>
